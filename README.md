@@ -1,0 +1,29 @@
+# Original Verification
+
+Check the **attachments on any document against the paper originals**. Nothing else.
+
+## Install
+```bash
+bench get-app /path/to/original_verification
+bench --site <site> install-app original_verification
+bench --site <site> migrate && bench build --app original_verification
+```
+
+## Set up (2 minutes)
+1. Give your finance/AP clerks the role **Original Verifier**.
+2. Open **Original Verification Settings** and add the DocTypes you want, e.g. Purchase Invoice, Purchase Receipt,
+   Delivery Note, Sales Invoice, Payment Entry. Tick *Block submit until verified* where you want it enforced.
+3. Reload the browser.
+
+## Use
+Open any of those documents → **Verify Original** → compare the attachments with the paper →
+choose **Verified**, **Mismatch** or **Original not received** (remarks required unless Verified).
+
+* **Many at once:** in the list view, tick several documents → **Actions → Verify Originals** (up to 200). Each document is checked on its own, so one problem document never blocks the others; failures are listed with the reason.
+* **One paper covering several documents?** Give them all the same *Filing reference* and they can be found together later.
+* **Versions:** every decision and every automatic reset is a numbered version (v1, v2, …). The badge shows the current one, e.g. *Original: Verified (v3)*, and **Original → Verification History** lists all of them with who, when, the remarks and the files checked.
+* The form shows an **Original: Verified / Pending / Mismatch** badge.
+* If someone adds or removes an attachment after verification, it goes back to **Pending** automatically.
+* The person who created the document cannot verify it (switchable per DocType).
+* Each decision is also written to the document's timeline; the record keeps a SHA-256 of every file checked.
+* Report **Originals Pending** lists documents of one type that are still unverified.

@@ -1,0 +1,132 @@
+{
+ "doctype": "DocType",
+ "name": "Original Verification",
+ "module": "Original Verification",
+ "creation": "2026-12-01 09:00:00.000000",
+ "modified": "2026-12-01 09:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "field_order": [
+  "reference_doctype",
+  "reference_name",
+  "status",
+  "verified_by",
+  "verified_on",
+  "archive_reference",
+  "remarks",
+  "stale_reason",
+  "attachment_snapshot",
+  "version",
+  "history"
+ ],
+ "fields": [
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Document Type",
+   "options": "DocType",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Document",
+   "options": "reference_doctype",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Pending\nVerified\nMismatch\nOriginal Not Received",
+   "default": "Pending",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "verified_by",
+   "fieldtype": "Link",
+   "label": "Verified By",
+   "options": "User",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "verified_on",
+   "fieldtype": "Datetime",
+   "label": "Verified On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "archive_reference",
+   "fieldtype": "Data",
+   "label": "Archive / Filing Reference",
+   "read_only": 1
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stale_reason",
+   "fieldtype": "Small Text",
+   "label": "Reset Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "attachment_snapshot",
+   "fieldtype": "JSON",
+   "label": "Files checked (with SHA-256)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Int",
+   "label": "Current Version",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "history",
+   "fieldtype": "Table",
+   "label": "Version History",
+   "options": "Original Verification History",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Original Verifier",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "links": [],
+ "docstatus": 0,
+ "idx": 0,
+ "naming_rule": "By script",
+ "track_changes": 1,
+ "title_field": "reference_name"
+}

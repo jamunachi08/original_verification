@@ -1,0 +1,37 @@
+{
+ "doctype": "DocType",
+ "name": "Original Verification Settings",
+ "module": "Original Verification",
+ "creation": "2026-12-01 09:00:00.000000",
+ "modified": "2026-12-01 09:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "field_order": [
+  "rules"
+ ],
+ "fields": [
+  {
+   "fieldname": "rules",
+   "fieldtype": "Table",
+   "label": "Documents to verify",
+   "options": "Original Verification Rule",
+   "description": "Add each DocType whose attachments must be checked against the paper original (Purchase Invoice, Purchase Receipt, Delivery Note, Sales Invoice, Payment Entry, ...). Reload the browser after saving."
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "links": [],
+ "docstatus": 0,
+ "idx": 0,
+ "issingle": 1
+}

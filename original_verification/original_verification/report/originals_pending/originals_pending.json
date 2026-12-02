@@ -1,0 +1,8 @@
+{
+ "doctype": "Report", "name": "Originals Pending", "report_name": "Originals Pending",
+ "ref_doctype": "Original Verification", "report_type": "Script Report", "is_standard": "Yes",
+ "module": "Original Verification", "disabled": 0, "add_total_row": 0,
+ "creation": "2026-12-01 09:00:00.000000", "modified": "2026-12-01 09:00:00.000000",
+ "owner": "Administrator", "modified_by": "Administrator",
+ "roles": [{"role": "Original Verifier"}, {"role": "System Manager"}]
+}

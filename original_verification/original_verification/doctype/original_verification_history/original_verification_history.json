@@ -1,0 +1,82 @@
+{
+ "doctype": "DocType",
+ "name": "Original Verification History",
+ "module": "Original Verification",
+ "creation": "2026-12-01 09:00:00.000000",
+ "modified": "2026-12-01 09:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "istable": 1,
+ "autoname": "hash",
+ "naming_rule": "Random",
+ "field_order": [
+  "version",
+  "status",
+  "verified_by",
+  "verified_on",
+  "remarks",
+  "archive_reference",
+  "files_checked"
+ ],
+ "fields": [
+  {
+   "fieldname": "version",
+   "fieldtype": "Int",
+   "label": "Version",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Data",
+   "label": "Result",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "verified_by",
+   "fieldtype": "Link",
+   "label": "By",
+   "options": "User",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "verified_on",
+   "fieldtype": "Datetime",
+   "label": "On",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "archive_reference",
+   "fieldtype": "Data",
+   "label": "Filing Ref",
+   "read_only": 1
+  },
+  {
+   "fieldname": "files_checked",
+   "fieldtype": "Small Text",
+   "label": "Files checked",
+   "read_only": 1
+  }
+ ],
+ "permissions": [],
+ "states": [],
+ "links": [],
+ "docstatus": 0,
+ "idx": 0
+}

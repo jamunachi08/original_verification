@@ -1,0 +1,55 @@
+{
+ "doctype": "DocType",
+ "name": "Original Verification Rule",
+ "module": "Original Verification",
+ "creation": "2026-12-01 09:00:00.000000",
+ "modified": "2026-12-01 09:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "field_order": [
+  "document_type",
+  "require_before_submit",
+  "require_attachment",
+  "allow_creator_to_verify"
+ ],
+ "fields": [
+  {
+   "fieldname": "document_type",
+   "fieldtype": "Link",
+   "label": "Document Type",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "require_before_submit",
+   "fieldtype": "Check",
+   "label": "Block submit until verified",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "require_attachment",
+   "fieldtype": "Check",
+   "label": "Must have an attachment",
+   "default": "1",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "allow_creator_to_verify",
+   "fieldtype": "Check",
+   "label": "Creator may verify own document",
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "links": [],
+ "docstatus": 0,
+ "idx": 0,
+ "istable": 1,
+ "autoname": "hash",
+ "naming_rule": "Random"
+}
