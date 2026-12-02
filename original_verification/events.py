@@ -1,7 +1,14 @@
+import hashlib
+
 import frappe
 from frappe import _
 
 OV = "Original Verification"
+
+
+def ov_name(doctype, name):
+	"""Deterministic record name: one verification record per document, enforced by the primary key."""
+	return hashlib.sha1(f"{doctype}|{name}".encode()).hexdigest()[:20]
 
 
 def rule_for(doctype):
@@ -26,18 +33,22 @@ def before_submit(doc, method=None):
 		)
 
 
-def _reset(file_doc, why):
-	dt, dn = file_doc.attached_to_doctype, file_doc.attached_to_name
-	if not (dt and dn) or not rule_for(dt):
+def _record_change(dt, dn, why, archived=None):
+	"""An attachment changed. Verified -> Pending (new version); otherwise just keep a note in the history."""
+	name = ov_name(dt, dn)
+	if not frappe.db.exists(OV, name):
 		return
-	rec = frappe.db.get_value(OV, {"reference_doctype": dt, "reference_name": dn}, ["name", "status"], as_dict=True)
-	if rec and rec.status == "Verified":
-		ov = frappe.get_doc(OV, rec.name)
+	ov = frappe.get_doc(OV, name)
+	was_verified = ov.status == "Verified"
+	if was_verified:
 		ov.version = (ov.version or 0) + 1
 		ov.status, ov.stale_reason = "Pending", why
-		ov.append("history", {"version": ov.version, "status": "Pending (reset)", "verified_on": frappe.utils.now_datetime(),
-			"verified_by": frappe.session.user, "remarks": why})
-		ov.save(ignore_permissions=True)
+	ov.append("history", {
+		"version": ov.version, "status": "Pending (reset)" if was_verified else "Attachment changed",
+		"verified_by": frappe.session.user, "verified_on": frappe.utils.now_datetime(), "remarks": why,
+		"archived_files": frappe.as_json(archived) if archived else None})
+	ov.save(ignore_permissions=True)
+	if was_verified:
 		try:
 			frappe.get_doc(dt, dn).add_comment("Info", _("Original verification reset: {0}").format(why))
 		except Exception:
@@ -45,8 +56,26 @@ def _reset(file_doc, why):
 
 
 def file_added(doc, method=None):
-	_reset(doc, _("an attachment was added ({0})").format(doc.file_name))
+	dt, dn = doc.attached_to_doctype, doc.attached_to_name
+	if dt and dn and rule_for(dt):
+		_record_change(dt, dn, _("an attachment was added ({0})").format(doc.file_name))
 
 
 def file_removed(doc, method=None):
-	_reset(doc, _("an attachment was removed ({0})").format(doc.file_name))
+	"""Keep a private copy of a removed/replaced file on the verification record so it can still be compared."""
+	dt, dn = doc.attached_to_doctype, doc.attached_to_name
+	if not (dt and dn and rule_for(dt)):
+		return
+	name = ov_name(dt, dn)
+	if not frappe.db.exists(OV, name):
+		return
+	archived = []
+	try:
+		data = doc.get_content()
+		copy = frappe.get_doc({"doctype": "File", "file_name": doc.file_name, "is_private": 1,
+			"content": data.encode() if isinstance(data, str) else data,
+			"attached_to_doctype": OV, "attached_to_name": name}).insert(ignore_permissions=True)
+		archived = [{"name": doc.file_name, "url": copy.file_url}]
+	except Exception:
+		frappe.log_error(title="Original Verification: could not archive removed file")
+	_record_change(dt, dn, _("an attachment was removed ({0})").format(doc.file_name), archived)

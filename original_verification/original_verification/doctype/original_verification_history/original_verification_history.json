@@ -17,7 +17,10 @@
   "verified_on",
   "remarks",
   "archive_reference",
-  "files_checked"
+  "files_checked",
+  "scan_files",
+  "files_json",
+  "archived_files"
  ],
  "fields": [
   {
@@ -71,6 +74,24 @@
    "fieldname": "files_checked",
    "fieldtype": "Small Text",
    "label": "Files checked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "scan_files",
+   "fieldtype": "JSON",
+   "label": "Scans of the original",
+   "read_only": 1
+  },
+  {
+   "fieldname": "files_json",
+   "fieldtype": "JSON",
+   "label": "Attached files (snapshot)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "archived_files",
+   "fieldtype": "JSON",
+   "label": "Archived removed files",
    "read_only": 1
   }
  ],

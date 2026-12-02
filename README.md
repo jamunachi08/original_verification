@@ -15,6 +15,15 @@ bench --site <site> migrate && bench build --app original_verification
    Delivery Note, Sales Invoice, Payment Entry. Tick *Block submit until verified* where you want it enforced.
 3. Reload the browser.
 
+## Scan the original, or verify manually
+Each DocType row in the settings has **Verifier must scan the original**.
+* **On:** the verifier scans/photographs the paper (or uploads the scan) in the *Verify Original* dialog. Verified is not accepted without it. Scans are stored privately on the verification record.
+* **Off:** manual verification only. The verifier just compares by eye and clicks Verify (a scan can still be added). If you prefer to run the approval purely through a Frappe **Workflow**, leave *Block submit* off and use this as a workflow transition condition:
+  `frappe.db.get_value("Original Verification", {"reference_doctype": doc.doctype, "reference_name": doc.name}, "status") == "Verified"`
+
+## Compare previous attachment with the scan or current attachment
+**Original → Compare Files** lets you put any two files of the document on the left and right: what is attached now, the scan of the original, and files that were attached earlier. If an attachment is removed or replaced, a private copy is kept on the verification record so it stays available here. Views: side by side (with zoom), overlay with a slider, and a difference view that highlights changes between two images.
+
 ## Use
 Open any of those documents → **Verify Original** → compare the attachments with the paper →
 choose **Verified**, **Mismatch** or **Original not received** (remarks required unless Verified).

@@ -1,13 +1,16 @@
 import hashlib
+import json
 
 import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
-from original_verification.events import OV, rule_for
+from original_verification.events import OV, ov_name, rule_for
 from original_verification.setup import ROLE
 
 OUTCOMES = ("Verified", "Mismatch", "Original Not Received")
+MAX_BULK = 200
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
 def _can_verify(user=None):
@@ -32,6 +35,34 @@ def _hash(file_name):
 		return None
 
 
+def _loads(v):
+	try:
+		return json.loads(v) if isinstance(v, str) and v else (v or [])
+	except ValueError:
+		return []
+
+
+def _is_image(url):
+	return (url or "").lower().split("?")[0].endswith(IMAGE_EXT)
+
+
+def _claim_scans(urls, record_name):
+	"""Attach the verifier's uploaded scans privately to the verification record."""
+	out = []
+	for url in urls or []:
+		fname = frappe.db.get_value("File", {"file_url": url}, "name", order_by="creation desc")
+		f = frappe.get_doc("File", fname) if fname else None
+		if not f or f.owner != frappe.session.user:
+			frappe.throw(_("A scan was not uploaded by you."), frappe.PermissionError)
+		if f.attached_to_doctype and f.attached_to_doctype != OV:
+			frappe.throw(_("{0} is already attached to another record.").format(f.file_name), frappe.PermissionError)
+		f.is_private = 1
+		f.attached_to_doctype, f.attached_to_name = OV, record_name
+		f.save(ignore_permissions=True)
+		out.append({"name": f.file_name, "url": f.file_url, "sha256": _hash(f.name)})
+	return out
+
+
 @frappe.whitelist()
 def get_status(doctype, name):
 	rule = rule_for(doctype)
@@ -39,20 +70,22 @@ def get_status(doctype, name):
 		return {"enabled": False}
 	frappe.has_permission(doctype, "read", name, throw=True)
 	rec = frappe.db.get_value(
-		OV, {"reference_doctype": doctype, "reference_name": name},
+		OV, ov_name(doctype, name),
 		["status", "verified_by", "verified_on", "remarks", "archive_reference", "stale_reason", "version"], as_dict=True,
 	) or {"status": "Pending"}
 	owner = frappe.db.get_value(doctype, name, "owner")
 	return {
 		"enabled": True,
 		"required": bool(rule.require_before_submit),
+		"require_scan": bool(rule.require_scan),
 		"attachments": _attachments(doctype, name),
+		"is_verifier": _can_verify(),
 		"can_verify": _can_verify() and (bool(rule.allow_creator_to_verify) or owner != frappe.session.user),
 		**rec,
 	}
 
 
-def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None):
+def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, scans=None):
 	rule = rule_for(doctype)
 	if not rule:
 		frappe.throw(_("{0} is not enabled for original verification.").format(_(doctype)))
@@ -66,20 +99,24 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None):
 	files = _attachments(doctype, name)
 	if outcome == "Verified" and rule.require_attachment and not files:
 		frappe.throw(_("There is nothing attached to verify."))
+	if outcome == "Verified" and rule.require_scan and not scans:
+		frappe.throw(_("Scan or photograph the original and add it before marking this Verified."))
 	if outcome != "Verified" and not (remarks or "").strip():
 		frappe.throw(_("Please say what is wrong."))
 
-	filters = {"reference_doctype": doctype, "reference_name": name}
-	existing = frappe.db.get_value(OV, filters, "name", for_update=True)  # serialises two verifiers
-	doc = frappe.get_doc(OV, existing) if existing else frappe.new_doc(OV)
+	record = ov_name(doctype, name)
+	existing = frappe.db.get_value(OV, record, "name", for_update=True)  # serialises two verifiers
+	doc = frappe.get_doc(OV, record) if existing else frappe.new_doc(OV)
+	scan_info = _claim_scans(scans, record)
 	checked = [{"file": f.file_name, "url": f.file_url, "sha256": _hash(f.name)} for f in files]
-	doc.update({**filters, "status": outcome, "verified_by": frappe.session.user, "verified_on": now_datetime(),
-		"remarks": remarks, "archive_reference": archive_reference, "stale_reason": None,
-		"attachment_snapshot": frappe.as_json(checked)})
+	doc.update({"reference_doctype": doctype, "reference_name": name, "status": outcome,
+		"verified_by": frappe.session.user, "verified_on": now_datetime(), "remarks": remarks,
+		"archive_reference": archive_reference, "stale_reason": None, "attachment_snapshot": frappe.as_json(checked)})
 	doc.version = (doc.version or 0) + 1
 	doc.append("history", {"version": doc.version, "status": outcome, "verified_by": frappe.session.user,
 		"verified_on": doc.verified_on, "remarks": remarks, "archive_reference": archive_reference,
-		"files_checked": "\n".join(f"{c['file']} ({(c['sha256'] or 'n/a')[:10]})" for c in checked)})
+		"files_checked": "\n".join(f"{c['file']} ({(c['sha256'] or 'n/a')[:10]})" for c in checked),
+		"files_json": frappe.as_json(checked), "scan_files": frappe.as_json(scan_info) if scan_info else None})
 	doc.save(ignore_permissions=True)
 	frappe.get_doc(doctype, name).add_comment("Info", _("Original {0} by {1}{2}").format(
 		_(outcome).lower(), frappe.session.user, f": {remarks}" if remarks else ""))
@@ -87,16 +124,15 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None):
 
 
 @frappe.whitelist()
-def verify(doctype, name, outcome, remarks=None, archive_reference=None):
-	return _verify_one(doctype, name, outcome, remarks, archive_reference)
-
-
-MAX_BULK = 200
+def verify(doctype, name, outcome, remarks=None, archive_reference=None, scans=None):
+	scans = frappe.parse_json(scans) if isinstance(scans, str) else scans
+	return _verify_one(doctype, name, outcome, remarks, archive_reference, scans)
 
 
 @frappe.whitelist()
 def verify_many(doctype, names, outcome, remarks=None, archive_reference=None):
-	"""Verify several documents of one type. Each is checked on its own: one failure never blocks the rest."""
+	"""Verify several documents of one type. Each is checked on its own: one failure never blocks the rest.
+	Types that require a scan must be verified one by one (each paper has its own scan)."""
 	names = frappe.parse_json(names) if isinstance(names, str) else names
 	names = list(dict.fromkeys(names or []))
 	if not names:
@@ -117,13 +153,46 @@ def verify_many(doctype, names, outcome, remarks=None, archive_reference=None):
 
 @frappe.whitelist()
 def get_history(doctype, name):
-	"""Every verification version of one document, newest first. Anyone who can read the document may see it."""
+	"""Every verification version of one document, newest first."""
 	if not rule_for(doctype):
 		return []
 	frappe.has_permission(doctype, "read", name, throw=True)
-	rec = frappe.db.get_value(OV, {"reference_doctype": doctype, "reference_name": name}, "name")
-	if not rec:
+	rec = ov_name(doctype, name)
+	if not frappe.db.exists(OV, rec):
 		return []
-	return frappe.get_all("Original Verification History", filters={"parent": rec, "parenttype": OV},
-		fields=["version", "status", "verified_by", "verified_on", "remarks", "archive_reference", "files_checked"],
-		order_by="version desc")
+	rows = frappe.get_all("Original Verification History", filters={"parent": rec, "parenttype": OV},
+		fields=["version", "status", "verified_by", "verified_on", "remarks", "archive_reference", "files_checked",
+			"scan_files", "archived_files"], order_by="verified_on desc, creation desc")
+	show_files = _can_verify()  # scans live on the verification record, readable by verifiers only
+	for r in rows:
+		r["scan_files"] = _loads(r["scan_files"]) if show_files else []
+		r["archived_files"] = _loads(r["archived_files"]) if show_files else []
+	return rows
+
+
+@frappe.whitelist()
+def get_compare_sources(doctype, name):
+	"""Every file that can be put on either side of the comparison view."""
+	if not rule_for(doctype):
+		return []
+	frappe.has_permission(doctype, "read", name, throw=True)
+	if not _can_verify():
+		frappe.throw(_("Only an Original Verifier can compare files."), frappe.PermissionError)
+	seen, out = set(), []
+
+	def add(group, label, url):
+		if url and url not in seen:
+			seen.add(url)
+			out.append({"group": group, "label": label, "url": url, "is_image": _is_image(url)})
+
+	for f in _attachments(doctype, name):
+		add(_("Attached now"), f.file_name, f.file_url)
+	rec = ov_name(doctype, name)
+	if frappe.db.exists(OV, rec):
+		for h in frappe.get_all("Original Verification History", filters={"parent": rec, "parenttype": OV},
+				fields=["version", "scan_files", "archived_files"], order_by="verified_on desc, creation desc"):
+			for s in _loads(h.scan_files):
+				add(_("Scan of original (v{0})").format(h.version), s["name"], s["url"])
+			for a in _loads(h.archived_files):
+				add(_("Previously attached, since removed (v{0})").format(h.version), a["name"], a["url"])
+	return out

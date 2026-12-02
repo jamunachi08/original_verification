@@ -11,7 +11,7 @@ class TestOriginalVerification(FrappeTestCase):
 		ensure_role()
 		s = frappe.get_doc("Original Verification Settings")
 		s.rules = []
-		s.append("rules", {"document_type": "ToDo", "require_attachment": 1, "allow_creator_to_verify": 1})
+		s.append("rules", {"document_type": "ToDo", "require_attachment": 1, "require_scan": 0, "allow_creator_to_verify": 1})
 		s.save(ignore_permissions=True)
 		self.todo = frappe.get_doc({"doctype": "ToDo", "description": "x"}).insert()
 
@@ -54,3 +54,23 @@ class TestOriginalVerification(FrappeTestCase):
 		hist = api.get_history("ToDo", self.todo.name)
 		self.assertEqual([h["version"] for h in hist], [3, 2, 1])
 		self.assertEqual(api.get_status("ToDo", self.todo.name)["version"], 3)
+
+	def test_scan_required_then_attached_and_comparable(self):
+		s = frappe.get_doc("Original Verification Settings")
+		s.rules[0].require_scan = 1
+		s.save(ignore_permissions=True)
+		self.attach("invoice.txt")
+		with self.assertRaises(frappe.ValidationError):
+			api.verify("ToDo", self.todo.name, "Verified")  # no scan
+		scan = frappe.get_doc({"doctype": "File", "file_name": "scan.txt", "content": b"scan", "is_private": 1}).insert()
+		api.verify("ToDo", self.todo.name, "Verified", scans=[scan.file_url])
+		groups = [x["group"] for x in api.get_compare_sources("ToDo", self.todo.name)]
+		self.assertTrue(any("Scan of original" in g for g in groups))
+
+	def test_removed_attachment_is_archived_for_comparison(self):
+		f = self.attach("old.txt")
+		api.verify("ToDo", self.todo.name, "Verified")
+		f.delete()
+		groups = [x["group"] for x in api.get_compare_sources("ToDo", self.todo.name)]
+		self.assertTrue(any("Previously attached" in g for g in groups))
+		self.assertEqual(api.get_status("ToDo", self.todo.name)["status"], "Pending")

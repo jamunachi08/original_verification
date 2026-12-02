@@ -11,6 +11,7 @@
   "document_type",
   "require_before_submit",
   "require_attachment",
+  "require_scan",
   "allow_creator_to_verify"
  ],
  "fields": [
@@ -34,6 +35,14 @@
    "label": "Must have an attachment",
    "default": "1",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "require_scan",
+   "fieldtype": "Check",
+   "label": "Verifier must scan the original",
+   "default": "1",
+   "in_list_view": 1,
+   "description": "Off = manual verification only (a scan can still be added)."
   },
   {
    "fieldname": "allow_creator_to_verify",

@@ -1,14 +1,13 @@
-import hashlib
-
 import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from original_verification.events import ov_name
+
 
 class OriginalVerification(Document):
 	def autoname(self):
-		# one record per document, enforced by the primary key
-		self.name = hashlib.sha1(f"{self.reference_doctype}|{self.reference_name}".encode()).hexdigest()[:20]
+		self.name = ov_name(self.reference_doctype, self.reference_name)
 
 	def on_trash(self):
 		if "System Manager" not in frappe.get_roles():

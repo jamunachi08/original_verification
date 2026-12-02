@@ -1,8 +1,14 @@
-/* Original Verification: adds a "Verify Original" button to every DocType listed in Original Verification Settings. */
+/* Original Verification: adds an "Original" menu (Verify / Compare / History) to every DocType listed in
+   Original Verification Settings, plus a bulk action in the list view. */
 (function () {
 	const doctypes = frappe.boot.original_verification_rules || [];
 	const esc = frappe.utils.escape_html;
 	const API = "original_verification.api.";
+	const OUTCOMES = () => [
+		{ label: __("Verified: matches the original"), value: "Verified" },
+		{ label: __("Mismatch: differs from the original"), value: "Mismatch" },
+		{ label: __("Original not received"), value: "Original Not Received" },
+	];
 
 	doctypes.forEach((dt) => {
 		frappe.ui.form.on(dt, {
@@ -12,29 +18,31 @@
 					if (!s.enabled) return;
 					const colour = { Verified: "green", Pending: "orange", Mismatch: "red", "Original Not Received": "red" }[s.status] || "gray";
 					frm.dashboard.add_indicator(s.version ? __("Original: {0} (v{1})", [__(s.status), s.version]) : __("Original: {0}", [__(s.status)]), colour);
-					if (s.version) frm.add_custom_button(__("Verification History"), () => history_dialog(frm), __("Original"));
 					if (s.required && s.status !== "Verified" && frm.doc.docstatus === 0) {
 						frm.set_intro(__("The attachments must be verified against the original before this can be submitted."), "orange");
 					}
 					if (s.stale_reason && s.status === "Pending") frm.set_intro(__("Verification reset: {0}", [esc(s.stale_reason)]), "orange");
-					if (s.can_verify) {
-						frm.add_custom_button(__("Verify Original"), () => verify_dialog(frm, s), __("Original"));
-					}
+					const group = __("Original");
+					if (s.can_verify) frm.add_custom_button(__("Verify Original"), () => verify_dialog(frm, s), group);
+					if (s.is_verifier) frm.add_custom_button(__("Compare Files"), () => compare_dialog(frm), group);
+					if (s.version) frm.add_custom_button(__("Verification History"), () => history_dialog(frm), group);
 				});
 			},
 		});
 	});
 
-	function history_dialog(frm) {
-		frappe.xcall(API + "get_history", { doctype: frm.doctype, name: frm.doc.name }).then((rows) => {
-			const body = rows.map((r) => `<tr><td>v${r.version}</td><td>${esc(__(r.status))}</td><td>${esc(r.verified_by || "")}</td>
-				<td>${esc(frappe.datetime.str_to_user(r.verified_on) || "")}</td><td>${esc(r.remarks || "")}${r.archive_reference ? `<div class="text-muted small">${esc(r.archive_reference)}</div>` : ""}
-				<div class="text-muted small" style="white-space:pre-line">${esc(r.files_checked || "")}</div></td></tr>`).join("");
-			frappe.msgprint({ title: __("Verification History"), wide: true,
-				message: `<table class="table table-bordered table-sm"><thead><tr><th>${__("Version")}</th><th>${__("Result")}</th><th>${__("By")}</th><th>${__("On")}</th><th>${__("Details / files checked")}</th></tr></thead><tbody>${body}</tbody></table>` });
-		});
+	// ------------------------------------------------------------------ upload
+	async function upload(file) {
+		const fd = new FormData();
+		fd.append("file", file, file.name);
+		fd.append("is_private", "1");
+		fd.append("folder", "Home/Attachments");
+		const res = await fetch("/api/method/upload_file", { method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: fd, credentials: "same-origin" });
+		if (!res.ok) throw new Error(__("Upload failed"));
+		return (await res.json()).message.file_url;
 	}
 
+	// ------------------------------------------------------------------ verify
 	function verify_dialog(frm, s) {
 		const files = s.attachments.length
 			? s.attachments.map((f) => `<div style="margin:4px 0"><a href="${esc(f.file_url)}" target="_blank">${esc(f.file_name)}</a></div>`).join("")
@@ -42,49 +50,120 @@
 		const d = new frappe.ui.Dialog({
 			title: __("Verify against the original"),
 			fields: [
-				{ fieldtype: "HTML", fieldname: "files", options: `<p class="text-muted">${__("Open each attachment and compare it with the paper original.")}</p>${files}` },
-				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified",
-				  options: [{ label: __("Verified: matches the original"), value: "Verified" }, { label: __("Mismatch: differs from the original"), value: "Mismatch" },
-				            { label: __("Original not received"), value: "Original Not Received" }] },
-				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remarks"), description: __("Required unless Verified"), default: s.remarks },
+				{ fieldtype: "HTML", fieldname: "files", options: `<p class="text-muted">${__("Attached to this document:")}</p>${files}` },
+				{ fieldtype: "HTML", fieldname: "scan", options: `<p class="text-muted" style="margin-top:12px">${s.require_scan ? __("Scan or photograph the original (required):") : __("Scan or photograph the original (optional):")}</p>
+					<input type="file" id="ov-scan" accept="image/*,application/pdf" multiple class="form-control">` },
+				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified", options: OUTCOMES() },
+				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remarks"), description: __("Required unless Verified") },
 				{ fieldtype: "Data", fieldname: "archive_reference", label: __("Filing reference (optional)"), default: s.archive_reference },
 			],
 			primary_action_label: __("Save"),
-			primary_action(v) {
-				frappe.xcall(API + "verify", { doctype: frm.doctype, name: frm.doc.name, ...v }).then(() => {
+			secondary_action_label: __("Compare first"),
+			secondary_action() { compare_dialog(frm); },
+			async primary_action(v) {
+				d.disable_primary_action();
+				try {
+					const picked = Array.from(d.$wrapper.find("#ov-scan")[0].files || []);
+					const scans = [];
+					for (const f of picked) scans.push(await upload(f));
+					await frappe.xcall(API + "verify", { doctype: frm.doctype, name: frm.doc.name, outcome: v.outcome, remarks: v.remarks,
+						archive_reference: v.archive_reference, scans: JSON.stringify(scans) });
 					d.hide();
 					frappe.show_alert({ message: __("Saved"), indicator: "green" });
 					frm.reload_doc();
-				});
+				} catch (e) {
+					d.enable_primary_action();
+				}
 			},
 		});
 		d.show();
 	}
-})();
 
-/* Bulk: tick several documents in the list view -> Actions -> Verify Originals */
-(function () {
-	const doctypes = frappe.boot.original_verification_rules || [];
-	const esc = frappe.utils.escape_html;
+	// ------------------------------------------------------------------ compare
+	function compare_dialog(frm) {
+		frappe.xcall(API + "get_compare_sources", { doctype: frm.doctype, name: frm.doc.name }).then((src) => {
+			if (!src.length) return frappe.msgprint(__("There are no files to compare yet."));
+			const opts = src.map((x) => ({ label: `${x.group}: ${x.label}`, value: x.url }));
+			const by_url = Object.fromEntries(src.map((x) => [x.url, x]));
+			const current = src.filter((x) => x.group === __("Attached now"));
+			const others = src.filter((x) => x.group !== __("Attached now"));
+			const d = new frappe.ui.Dialog({
+				title: __("Compare files"), size: "extra-large",
+				fields: [
+					{ fieldtype: "Select", fieldname: "left", label: __("Left"), options: opts, default: (current[0] || src[0]).url, change: () => render() },
+					{ fieldtype: "Column Break" },
+					{ fieldtype: "Select", fieldname: "right", label: __("Right"), options: opts, default: (others[0] || current[1] || src[0]).url, change: () => render() },
+					{ fieldtype: "Section Break" },
+					{ fieldtype: "Select", fieldname: "mode", label: __("View"), default: "side",
+					  options: [{ label: __("Side by side"), value: "side" }, { label: __("Overlay (slider)"), value: "overlay" }, { label: __("Difference (images)"), value: "diff" }],
+					  change: () => render() },
+					{ fieldtype: "HTML", fieldname: "view" },
+				],
+			});
+			const pane = (x, style = "") => !x ? "" : x.is_image
+				? `<img src="${esc(x.url)}" style="${style}">`
+				: `<iframe src="${esc(x.url)}" style="width:100%;height:70vh;border:1px solid var(--border-color)"></iframe>`;
+			function render() {
+				const L = by_url[d.get_value("left")], R = by_url[d.get_value("right")], mode = d.get_value("mode");
+				const w = d.fields_dict.view.$wrapper;
+				const both_img = L && R && L.is_image && R.is_image;
+				let html = "";
+				if (mode !== "side" && !both_img) {
+					html += `<div class="text-muted small">${__("Overlay and difference need two images; showing side by side.")}</div>`;
+				}
+				if (mode === "side" || !both_img) {
+					html += `<div class="ov-zoom" style="margin:6px 0">${__("Zoom")} <input type="range" min="50" max="300" value="100" id="ov-z"></div>
+						<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(L, "width:100%")}<div class="text-muted small">${esc(L.label)}</div></div>
+						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(R, "width:100%")}<div class="text-muted small">${esc(R.label)}</div></div></div>`;
+				} else if (mode === "overlay") {
+					html += `<div style="margin:6px 0">${__("Left")} <input type="range" min="0" max="100" value="50" id="ov-o" style="width:60%"> ${__("Right")}</div>
+						<div style="position:relative;max-height:75vh;overflow:auto"><img src="${esc(L.url)}" style="width:100%;display:block">
+						<img id="ov-top" src="${esc(R.url)}" style="position:absolute;inset:0;width:100%;opacity:.5"></div>`;
+				} else {
+					html += `<div class="text-muted small" style="margin:6px 0">${__("Black = identical. Bright areas differ. Works best when both images are the same size and orientation.")}</div>
+						<div style="position:relative;max-height:75vh;overflow:auto;background:#fff;isolation:isolate"><img src="${esc(L.url)}" style="width:100%;display:block">
+						<img src="${esc(R.url)}" style="position:absolute;inset:0;width:100%;mix-blend-mode:difference"></div>`;
+				}
+				w.html(html);
+				w.find("#ov-z").on("input", function () { w.find(".ov-p img").css("width", this.value + "%"); });
+				w.find("#ov-o").on("input", function () { w.find("#ov-top").css("opacity", this.value / 100); });
+			}
+			d.show();
+			render();
+		});
+	}
 
+	// ------------------------------------------------------------------ history
+	function history_dialog(frm) {
+		frappe.xcall(API + "get_history", { doctype: frm.doctype, name: frm.doc.name }).then((rows) => {
+			const links = (arr) => (arr || []).map((f) => `<a href="${esc(f.url)}" target="_blank">${esc(f.name)}</a>`).join(", ");
+			const body = rows.map((r) => `<tr><td>${r.version ? "v" + r.version : ""}</td><td>${esc(__(r.status))}</td><td>${esc(r.verified_by || "")}</td>
+				<td>${esc(frappe.datetime.str_to_user(r.verified_on) || "")}</td><td>${esc(r.remarks || "")}${r.archive_reference ? `<div class="text-muted small">${esc(r.archive_reference)}</div>` : ""}
+				<div class="text-muted small" style="white-space:pre-line">${esc(r.files_checked || "")}</div>
+				${r.scan_files.length ? `<div class="small">${__("Scans")}: ${links(r.scan_files)}</div>` : ""}
+				${r.archived_files.length ? `<div class="small">${__("Removed file kept")}: ${links(r.archived_files)}</div>` : ""}</td></tr>`).join("");
+			frappe.msgprint({ title: __("Verification History"), wide: true,
+				message: `<table class="table table-bordered table-sm"><thead><tr><th>${__("Version")}</th><th>${__("Result")}</th><th>${__("By")}</th><th>${__("On")}</th><th>${__("Details")}</th></tr></thead><tbody>${body}</tbody></table>` });
+		});
+	}
+
+	// ------------------------------------------------------------------ bulk (list view)
 	function bulk_dialog(listview) {
 		const names = listview.get_checked_items(true);
 		if (!names.length) return frappe.msgprint(__("Tick the documents you have checked first."));
 		const d = new frappe.ui.Dialog({
 			title: __("Verify {0} document(s) against the originals", [names.length]),
 			fields: [
-				{ fieldtype: "HTML", options: `<p class="text-muted">${names.map(esc).join(", ")}</p>` },
+				{ fieldtype: "HTML", options: `<p class="text-muted">${names.map(esc).join(", ")}</p><p class="text-muted small">${__("Document types that require a scan must be verified one by one.")}</p>` },
 				{ fieldtype: "Check", fieldname: "confirm", label: __("I have compared the attachments of every selected document with its original"), reqd: 1 },
-				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified",
-				  options: [{ label: __("Verified: matches the original"), value: "Verified" }, { label: __("Mismatch: differs from the original"), value: "Mismatch" },
-				            { label: __("Original not received"), value: "Original Not Received" }] },
+				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified", options: OUTCOMES() },
 				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remarks"), description: __("Required unless Verified") },
 				{ fieldtype: "Data", fieldname: "archive_reference", label: __("Filing reference (optional, e.g. the folder or box holding the originals)") },
 			],
 			primary_action_label: __("Save"),
 			primary_action(v) {
-				frappe.xcall("original_verification.api.verify_many", { doctype: listview.doctype, names, outcome: v.outcome,
-					remarks: v.remarks, archive_reference: v.archive_reference }).then((r) => {
+				frappe.xcall(API + "verify_many", { doctype: listview.doctype, names, outcome: v.outcome, remarks: v.remarks, archive_reference: v.archive_reference }).then((r) => {
 					d.hide();
 					const bad = r.failed.map((f) => `<li><b>${esc(f.name)}</b>: ${esc(f.reason)}</li>`).join("");
 					frappe.msgprint({ title: __("Done"), indicator: r.failed.length ? "orange" : "green",
