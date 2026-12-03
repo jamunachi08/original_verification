@@ -12,6 +12,19 @@
 		$(`<style id="ov-css">.ov-office{overflow:auto;max-height:70vh;border:1px solid var(--border-color);padding:8px;background:var(--card-bg)}
 		.ov-office table{border-collapse:collapse}.ov-office td{border:1px solid var(--border-color);padding:2px 6px;font-size:12px;vertical-align:top}</style>`).appendTo("head");
 	}
+	const VERDICT = { same: ["green", __("Looks the same")], partial: ["orange", __("Partly different")], different: ["red", __("Different document")],
+		unreadable: ["gray", __("Could not read")], none: ["gray", __("Nothing to compare")] };
+	const pill = (v) => `<span class="indicator-pill ${VERDICT[v][0]}">${VERDICT[v][1]}</span>`;
+	const list = (arr) => (arr || []).map((x) => `<code>${esc(x)}</code>`).join(" ");
+	function render_check(res) {
+		const rows = res.pairs.map((p) => `<tr><td dir="auto">${esc(p.attachment)}</td><td dir="auto">${esc(p.scan)}</td><td>${pill(p.verdict)}<div class="text-muted small">${Math.round(p.score * 100)}%</div></td>
+			<td class="small">${p.only_attachment.length ? `<div>${__("Only in attachment")}: ${list(p.only_attachment)}</div>` : ""}
+			${p.only_scan.length ? `<div>${__("Only in scan")}: ${list(p.only_scan)}</div>` : ""}${p.note ? `<div class="text-muted">${esc(p.note)}</div>` : ""}</td></tr>`).join("");
+		const unread = res.unreadable.map((u) => `<div class="small">⚠ <b dir="auto">${esc(u.file)}</b>: ${esc(u.reason)}</div>`).join("");
+		return `<div style="margin:8px 0"><b>${__("Automatic check")}</b> ${pill(res.overall)} <span class="text-muted">${esc(res.summary)}</span>
+			<div class="text-muted small">${__("Reader")}: ${esc(res.reader)}. ${__("A screening aid only: you decide.")}</div>
+			${rows ? `<div style="overflow:auto;max-height:260px"><table class="table table-bordered table-sm"><thead><tr><th>${__("Attachment")}</th><th>${__("Scan of original")}</th><th>${__("Result")}</th><th>${__("Differences")}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}${unread}</div>`;
+	}
 	const OUTCOMES = () => [
 		{ label: __("Verified: matches the original"), value: "Verified" },
 		{ label: __("Mismatch: differs from the original"), value: "Mismatch" },
@@ -73,6 +86,8 @@
 						<input type="file" id="ov-in-cam" accept="image/*" capture="environment" class="hidden">
 						<input type="file" id="ov-in-up" accept="${ACCEPT}" multiple class="hidden">
 						<div id="ov-list" style="margin-top:8px"></div>
+						<button type="button" class="btn btn-default btn-sm" id="ov-check" style="margin-top:6px">🔍 ${__("Check scan against attachments")}</button>
+						<div id="ov-result"></div>
 					</div>` },
 				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified", options: OUTCOMES() },
 				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remarks"), description: __("Required unless Verified") },
@@ -93,8 +108,27 @@
 				d.disable_primary_action();
 				try {
 					await ensure_uploaded();
-					await frappe.xcall(API + "verify", { doctype: frm.doctype, name: frm.doc.name, outcome: val.outcome, remarks: val.remarks,
-						archive_reference: val.archive_reference, scans: JSON.stringify(picked.map((p) => p.url)) });
+					const urls = picked.map((p) => p.url);
+					let ack = 0, remarks = val.remarks;
+					if (urls.length) {
+						const res = await run_check(urls);
+						if (val.outcome !== "Verified" && !(remarks || "").trim() && res.overall !== "same") remarks = res.summary;
+						if (val.outcome === "Verified" && res.overall !== "same" && res.overall !== "none") {
+							if (res.blocked) {
+								frappe.msgprint({ title: __("Does not match"), indicator: "red", message: __("The automatic check says these are different documents, so this cannot be marked Verified. Choose Mismatch, or attach the correct scan.") });
+								return d.enable_primary_action();
+							}
+							if (!(remarks || "").trim()) {
+								frappe.msgprint({ title: __("Add a remark"), indicator: "orange", message: __("The automatic check found differences ({0}). Write a remark explaining why you are verifying anyway, or choose Mismatch.", [esc(res.summary)]) });
+								return d.enable_primary_action();
+							}
+							const ok = await new Promise((resolve) => frappe.confirm(__("The automatic check says: {0}. Verify anyway?", [esc(res.summary)]), () => resolve(true), () => resolve(false)));
+							if (!ok) return d.enable_primary_action();
+							ack = 1;
+						}
+					}
+					await frappe.xcall(API + "verify", { doctype: frm.doctype, name: frm.doc.name, outcome: val.outcome, remarks,
+						archive_reference: val.archive_reference, scans: JSON.stringify(urls), acknowledge: ack });
 					d.hide();
 					frappe.show_alert({ message: __("Saved as version {0}", [v]), indicator: "green" });
 					frm.reload_doc();
@@ -103,6 +137,12 @@
 				}
 			},
 		});
+		async function run_check(urls) {
+			$w.find("#ov-result").html(`<div class="text-muted small">${__("Reading and comparing the files…")}</div>`);
+			const res = await frappe.xcall(API + "auto_check", { doctype: frm.doctype, name: frm.doc.name, scans: JSON.stringify(urls) });
+			$w.find("#ov-result").html(render_check(res));
+			return res;
+		}
 		const $w = d.$wrapper;
 		const ICON = { image: "🖼", pdf: "📄", office: "📊", other: "📎" };
 		function draw() {
@@ -114,6 +154,10 @@
 			}).join(""));
 			$w.find("[data-rm]").off("click").on("click", function (e) { e.preventDefault(); picked.splice($(this).data("rm"), 1); draw(); });
 		}
+		$w.on("click", "#ov-check", async () => {
+			if (!picked.length) return frappe.msgprint(__("Choose the scan of the original first."));
+			try { await ensure_uploaded(); await run_check(picked.map((p) => p.url)); } catch (e) { $w.find("#ov-result").empty(); }
+		});
 		$w.on("click", "#ov-cam", () => $w.find("#ov-in-cam").click());
 		$w.on("click", "#ov-up", () => $w.find("#ov-in-up").click());
 		$w.on("change", "#ov-in-cam, #ov-in-up", function () {
@@ -143,9 +187,22 @@
 					{ fieldtype: "Select", fieldname: "mode", label: __("View"), default: "side",
 					  options: [{ label: __("Side by side"), value: "side" }, { label: __("Overlay (slider)"), value: "overlay" }, { label: __("Difference (images)"), value: "diff" }],
 					  change: () => render() },
+					{ fieldtype: "HTML", fieldname: "banner" },
 					{ fieldtype: "HTML", fieldname: "view" },
 				],
 			});
+			let seq = 0;
+			function banner(L, R) {
+				const my = ++seq, b = d.fields_dict.banner.$wrapper;
+				if (!L || !R || L.url === R.url) return b.empty();
+				b.html(`<div class="text-muted small">${__("Checking content…")}</div>`);
+				frappe.xcall(API + "compare_pair", { left_url: L.url, right_url: R.url }).then((r) => {
+					if (my !== seq) return;
+					b.html(`<div style="margin:6px 0">${pill(r.verdict)} <span class="text-muted small">${Math.round(r.score * 100)}% ${__("content match")}</span>
+						${r.only_a.length ? `<div class="small">${__("Only in left")}: ${list(r.only_a)}</div>` : ""}${r.only_b.length ? `<div class="small">${__("Only in right")}: ${list(r.only_b)}</div>` : ""}
+						${(r.notes || []).map((n) => `<div class="text-muted small">${esc(n)}</div>`).join("")}</div>`);
+				}).catch(() => b.empty());
+			}
 			const pane = (x, style = "") => !x ? "" :
 				x.kind === "image" ? `<img src="${esc(x.url)}" style="${style}">` :
 				x.kind === "pdf" ? `<iframe src="${esc(x.url)}" style="width:100%;height:70vh;border:1px solid var(--border-color)"></iframe>` :
@@ -155,6 +212,7 @@
 				const L = by_url[d.get_value("left")], R = by_url[d.get_value("right")], mode = d.get_value("mode");
 				const w = d.fields_dict.view.$wrapper;
 				const both_img = L && R && L.kind === "image" && R.kind === "image";
+				if (w.data("checked") !== L.url + "|" + R.url) { w.data("checked", L.url + "|" + R.url); banner(L, R); }
 				let html = "";
 				if (mode !== "side" && !both_img) html += `<div class="text-muted small">${__("Overlay and difference need two images; showing side by side.")}</div>`;
 				if (mode === "side" || !both_img) {

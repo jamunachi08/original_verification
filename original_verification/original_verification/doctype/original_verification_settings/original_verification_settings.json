@@ -8,7 +8,12 @@
  "modified_by": "Administrator",
  "engine": "InnoDB",
  "field_order": [
-  "rules"
+  "rules",
+  "sb_check",
+  "auto_check_mode",
+  "reader",
+  "anthropic_api_key",
+  "ai_model"
  ],
  "fields": [
   {
@@ -17,6 +22,40 @@
    "label": "Documents to verify",
    "options": "Original Verification Rule",
    "description": "Add each DocType whose attachments must be checked against the paper original (Purchase Invoice, Purchase Receipt, Delivery Note, Sales Invoice, Payment Entry, ...). Reload the browser after saving."
+  },
+  {
+   "fieldname": "sb_check",
+   "fieldtype": "Section Break",
+   "label": "Automatic content check"
+  },
+  {
+   "fieldname": "auto_check_mode",
+   "fieldtype": "Select",
+   "label": "When a scan is added",
+   "options": "Off\nWarn\nBlock",
+   "default": "Warn",
+   "description": "Warn: differences must be acknowledged with a remark. Block: a clearly different document cannot be marked Verified."
+  },
+  {
+   "fieldname": "reader",
+   "fieldtype": "Select",
+   "label": "How pictures and scans are read",
+   "options": "Built-in\nOCR\nClaude AI",
+   "default": "OCR",
+   "description": "Built-in: PDF text, Excel, Word, CSV only. OCR: also reads pictures and scanned PDFs, runs on your own server, nothing leaves it. Claude AI: most accurate, reads poor photos and handwriting, but SENDS THE FILES to Anthropic (needs an API key); falls back to OCR if it fails."
+  },
+  {
+   "fieldname": "anthropic_api_key",
+   "fieldtype": "Password",
+   "label": "Anthropic API key",
+   "depends_on": "eval:doc.reader=='Claude AI'"
+  },
+  {
+   "fieldname": "ai_model",
+   "fieldtype": "Data",
+   "label": "AI model",
+   "default": "claude-sonnet-5-5",
+   "depends_on": "eval:doc.reader=='Claude AI'"
   }
  ],
  "permissions": [

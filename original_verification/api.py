@@ -8,7 +8,7 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from original_verification.events import OV, ov_name, rule_for
-from original_verification import preview
+from original_verification import matcher, preview, reader
 from original_verification.setup import ROLE
 
 OUTCOMES = ("Verified", "Mismatch", "Original Not Received")
@@ -106,7 +106,7 @@ def get_status(doctype, name):
 	}
 
 
-def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, scans=None):
+def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, scans=None, acknowledge=False):
 	rule = rule_for(doctype)
 	if not rule:
 		frappe.throw(_("{0} is not enabled for original verification.").format(_(doctype)))
@@ -125,6 +125,16 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, sc
 	if outcome != "Verified" and not (remarks or "").strip():
 		frappe.throw(_("Please say what is wrong."))
 
+	check = None
+	cfg = _reader_cfg()
+	if outcome == "Verified" and scans and cfg["mode"] != "Off":
+		check = _auto_check(doctype, name, scans)
+		if check["overall"] != "same":
+			if cfg["mode"] == "Block" and check["overall"] == "different":
+				frappe.throw(_("The automatic check says these are different documents, so this cannot be marked Verified.") + "<br>" + frappe.utils.escape_html(check["summary"]), title=_("Does not match"))
+			if not (acknowledge and (remarks or "").strip()):
+				frappe.throw(_("The automatic check found: {0}. Confirm and add a remark explaining why you are verifying anyway, or choose Mismatch.").format(frappe.utils.escape_html(check["summary"])), title=_("Check the scan"))
+
 	record = ov_name(doctype, name)
 	existing = frappe.db.get_value(OV, record, "name", for_update=True)  # serialises two verifiers
 	doc = frappe.get_doc(OV, record) if existing else frappe.new_doc(OV)
@@ -138,7 +148,8 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, sc
 	doc.append("history", {"version": doc.version, "status": outcome, "verified_by": frappe.session.user,
 		"verified_on": doc.verified_on, "remarks": remarks, "archive_reference": archive_reference,
 		"files_checked": "\n".join(f"{c['file']} ({(c['sha256'] or 'n/a')[:10]})" for c in checked),
-		"files_json": frappe.as_json(checked), "scan_files": frappe.as_json(scan_info) if scan_info else None})
+		"files_json": frappe.as_json(checked), "scan_files": frappe.as_json(scan_info) if scan_info else None,
+		"check_summary": check["summary"] if check else None, "check_json": frappe.as_json(check) if check else None})
 	doc.save(ignore_permissions=True)
 	frappe.get_doc(doctype, name).add_comment("Info", _("Original {0} by {1}{2}").format(
 		_(outcome).lower(), frappe.session.user, f": {remarks}" if remarks else ""))
@@ -146,9 +157,9 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, sc
 
 
 @frappe.whitelist()
-def verify(doctype, name, outcome, remarks=None, archive_reference=None, scans=None):
+def verify(doctype, name, outcome, remarks=None, archive_reference=None, scans=None, acknowledge=0):
 	scans = frappe.parse_json(scans) if isinstance(scans, str) else scans
-	return _verify_one(doctype, name, outcome, remarks, archive_reference, scans)
+	return _verify_one(doctype, name, outcome, remarks, archive_reference, scans, bool(int(acknowledge or 0)))
 
 
 @frappe.whitelist()
@@ -243,3 +254,168 @@ def get_file_preview(file_url):
 	except Exception:
 		frappe.log_error(title="Original Verification: preview failed")
 		return {"html": "<p>" + _("This file could not be previewed. Download it to view it.") + "</p>"}
+
+
+# --------------------------------------------------------------------------- automatic content check
+SEVERITY = {"same": 0, "partial": 1, "unreadable": 2, "different": 3}
+MAX_FILES = 12
+
+
+def _reader_cfg():
+	s = frappe.get_cached_doc("Original Verification Settings")
+	key = None
+	if s.reader == "Claude AI":
+		try:
+			key = s.get_password("anthropic_api_key", raise_exception=False)
+		except Exception:
+			key = None
+	return {"mode": s.auto_check_mode or "Warn", "reader": s.reader or "Built-in", "api_key": key, "model": s.ai_model}
+
+
+def _file_doc_for_url(url):
+	name = frappe.db.get_value("File", {"file_url": url}, "name", order_by="creation desc")
+	if not name:
+		frappe.throw(_("File not found."), frappe.DoesNotExistError)
+	f = frappe.get_doc("File", name)
+	if f.owner != frappe.session.user and not frappe.has_permission("File", "read", doc=f):
+		frappe.throw(_("Not permitted."), frappe.PermissionError)
+	return f
+
+
+def _content(f):
+	data = f.get_content()
+	return data.encode() if isinstance(data, str) else data
+
+
+def _read_all(items, cfg):
+	"""items: [{'label','content'}] -> adds 'text','method','note'. Cached per file content + reader; parallel."""
+	from concurrent.futures import ThreadPoolExecutor, as_completed
+
+	rcfg = {k: cfg[k] for k in ("reader", "api_key", "model")}
+	tag = hashlib.sha256(f"{cfg['reader']}|{cfg.get('model')}".encode()).hexdigest()[:8]
+	todo = {}
+	for it in items:
+		it["key"] = f"ov_text:{hashlib.sha256(it['content']).hexdigest()}:{tag}"
+		hit = frappe.cache().get_value(it["key"])
+		if hit:
+			it.update(hit)
+		else:
+			it["_f"] = None
+			todo[it["key"]] = it
+	if todo:
+		ex = ThreadPoolExecutor(max_workers=4)
+		futs = {ex.submit(reader.extract, it["label"], it["content"], rcfg): it for it in todo.values()}
+		try:
+			for fut in as_completed(futs, timeout=100):
+				it, res = futs[fut], fut.result()
+				it.update(res)
+				if res["method"] != "none" or res["text"].strip():
+					frappe.cache().set_value(it["key"], res, expires_in_sec=7 * 86400)
+		except Exception:
+			pass
+		ex.shutdown(wait=False)
+	for it in items:
+		it.setdefault("text", "")
+		it.setdefault("method", "none")
+		it.setdefault("note", "Reading took too long; try again.")
+	return items
+
+
+def _auto_check(doctype, name, scan_urls):
+	cfg = _reader_cfg()
+	atts = _attachments(doctype, name)[:MAX_FILES]
+	A = [{"label": a.file_name, "content": _content(frappe.get_doc("File", a.name))} for a in atts]
+	S = []
+	for u in (scan_urls or [])[:MAX_FILES]:
+		fd = _file_doc_for_url(u)
+		S.append({"label": fd.file_name, "content": _content(fd)})
+	_read_all(A + S, cfg)
+
+	def best(x, others):
+		cands = [(matcher.compare_texts(x["text"], o["text"]), o) for o in others]
+		if not cands:
+			return None, None
+		res, o = max(cands, key=lambda c: (c[0]["verdict"] != "unreadable", c[0]["score"]))
+		return res, o
+
+	pairs, worst, unreadable = [], "same", []
+	for x in A:
+		res, o = best(x, S)
+		if res:
+			pairs.append({"attachment": x["label"], "scan": o["label"], "verdict": res["verdict"], "score": res["score"], "note": res["note"],
+				"only_attachment": res["only_a"], "only_scan": res["only_b"], "shared": res["shared"]})
+			worst = max(worst, res["verdict"], key=lambda v: SEVERITY[v])
+	for x in S:
+		res, o = best(x, A)
+		if res and res["verdict"] in ("different", "unreadable"):
+			pairs.append({"attachment": o["label"] if o else "", "scan": x["label"], "verdict": res["verdict"], "score": res["score"],
+				"note": res["note"], "only_attachment": res["only_b"], "only_scan": res["only_a"], "shared": [], "scan_side": True})
+			worst = max(worst, res["verdict"], key=lambda v: SEVERITY[v])
+	for x in A + S:
+		if len(matcher.normalize(x["text"]).strip()) < matcher.MIN_TEXT:
+			unreadable.append({"file": x["label"], "reason": x["note"] or "no readable text"})
+	if not S or not A:
+		worst = "none"
+	nsame = sum(1 for p in pairs if p["verdict"] == "same")
+	summary = {"none": _("Nothing to compare."), "same": _("The scan(s) look the same as the attachments.")}.get(worst) or _(
+		"{0} of {1} comparisons do not look the same ({2}).").format(len(pairs) - nsame, len(pairs), worst)
+	return {"overall": worst, "summary": summary, "mode": cfg["mode"], "reader": cfg["reader"], "pairs": pairs,
+		"unreadable": unreadable, "blocked": cfg["mode"] == "Block" and worst == "different"}
+
+
+@frappe.whitelist()
+def auto_check(doctype, name, scans=None):
+	"""Compare the document's attachments with the scan(s) of the original. Anyone verifying can run it."""
+	if not rule_for(doctype):
+		frappe.throw(_("{0} is not enabled for original verification.").format(_(doctype)))
+	if not _can_verify():
+		frappe.throw(_("Only an Original Verifier can do this."), frappe.PermissionError)
+	frappe.has_permission(doctype, "read", name, throw=True)
+	scans = frappe.parse_json(scans) if isinstance(scans, str) else scans
+	if not scans:  # fall back to the scans saved with the latest verification
+		scans = [s["url"] for s in get_status(doctype, name).get("scans", [])]
+	return _auto_check(doctype, name, scans)
+
+
+@frappe.whitelist()
+def compare_pair(left_url, right_url):
+	"""Automatic check of any two files, for the comparison screen."""
+	if not _can_verify():
+		frappe.throw(_("Only an Original Verifier can do this."), frappe.PermissionError)
+	cfg = _reader_cfg()
+	items = []
+	for u in (left_url, right_url):
+		f = _file_doc_for_url(u)
+		items.append({"label": f.file_name, "content": _content(f)})
+	_read_all(items, cfg)
+	res = matcher.compare_texts(items[0]["text"], items[1]["text"])
+	res["notes"] = [f"{i['label']}: {i['note']}" for i in items if i["note"]]
+	res["methods"] = [i["method"] for i in items]
+	return res
+
+
+@frappe.whitelist()
+def test_reader():
+	"""Settings -> Test reader: reads a generated test picture with the saved settings and reports what worked."""
+	if "System Manager" not in frappe.get_roles():
+		frappe.throw(_("Only a System Manager can test the reader."), frappe.PermissionError)
+	import io
+
+	from PIL import Image, ImageDraw, ImageFont
+
+	im = Image.new("RGB", (1100, 260), "white")
+	d = ImageDraw.Draw(im)
+	try:
+		font = ImageFont.load_default(size=44)
+	except TypeError:
+		font = ImageFont.load_default()
+	d.text((30, 40), "Invoice 4166194430", fill="black", font=font)
+	d.text((30, 110), "Total AED 269.28   Date 19/08/2026", fill="black", font=font)
+	buf = io.BytesIO()
+	im.save(buf, "PNG")
+	cfg = _reader_cfg()
+	res = reader.extract("test.png", buf.getvalue(), {k: cfg[k] for k in ("reader", "api_key", "model")})
+	eng = reader.engines()
+	eng["ai_key"] = bool(cfg["api_key"])
+	ok = "269.28" in res["text"] and "4166194430" in res["text"].replace(" ", "")
+	return {"ok": ok, "mode": cfg["reader"], "method": res["method"], "text": res["text"][:300], "note": res["note"], "engines": eng}

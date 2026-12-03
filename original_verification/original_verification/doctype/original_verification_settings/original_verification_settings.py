@@ -2,4 +2,6 @@ from frappe.model.document import Document
 
 
 class OriginalVerificationSettings(Document):
-	pass
+	def validate(self):
+		if self.reader == "Built-in + Tesseract OCR":  # value used by version 0.6
+			self.reader = "OCR"

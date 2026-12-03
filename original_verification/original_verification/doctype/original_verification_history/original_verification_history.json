@@ -20,7 +20,9 @@
   "files_checked",
   "scan_files",
   "files_json",
-  "archived_files"
+  "archived_files",
+  "check_summary",
+  "check_json"
  ],
  "fields": [
   {
@@ -92,6 +94,18 @@
    "fieldname": "archived_files",
    "fieldtype": "JSON",
    "label": "Archived removed files",
+   "read_only": 1
+  },
+  {
+   "fieldname": "check_summary",
+   "fieldtype": "Small Text",
+   "label": "Automatic check",
+   "read_only": 1
+  },
+  {
+   "fieldname": "check_json",
+   "fieldtype": "JSON",
+   "label": "Automatic check details",
    "read_only": 1
   }
  ],
