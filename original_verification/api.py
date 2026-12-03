@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import re
 
 import frappe
 from frappe import _
@@ -46,20 +48,29 @@ def _is_image(url):
 	return (url or "").lower().split("?")[0].endswith(IMAGE_EXT)
 
 
-def _claim_scans(urls, record_name):
-	"""Attach the verifier's uploaded scans privately to the verification record."""
+def _versioned_name(doc_name, version, kind, index, original_name):
+	"""e.g. HR-EXP-2026-00104_v3_original_1.pdf"""
+	ext = os.path.splitext(original_name or "")[1].lower()
+	safe = re.sub(r"[^\w\-]+", "_", doc_name)
+	return f"{safe}_v{version}_{kind}_{index}{ext}"
+
+
+def _claim_scans(urls, record_name, doc_name, version):
+	"""Attach the verifier's uploaded scans privately to the verification record, named with the version."""
 	out = []
-	for url in urls or []:
+	for i, url in enumerate(urls or [], 1):
 		fname = frappe.db.get_value("File", {"file_url": url}, "name", order_by="creation desc")
 		f = frappe.get_doc("File", fname) if fname else None
 		if not f or f.owner != frappe.session.user:
 			frappe.throw(_("A scan was not uploaded by you."), frappe.PermissionError)
 		if f.attached_to_doctype and f.attached_to_doctype != OV:
 			frappe.throw(_("{0} is already attached to another record.").format(f.file_name), frappe.PermissionError)
+		original = f.file_name
+		f.file_name = _versioned_name(doc_name, version, "original", i, original)
 		f.is_private = 1
 		f.attached_to_doctype, f.attached_to_name = OV, record_name
 		f.save(ignore_permissions=True)
-		out.append({"name": f.file_name, "url": f.file_url, "sha256": _hash(f.name)})
+		out.append({"name": f.file_name, "original_name": original, "url": f.file_url, "sha256": _hash(f.name), "version": version})
 	return out
 
 
@@ -78,6 +89,7 @@ def get_status(doctype, name):
 		"enabled": True,
 		"required": bool(rule.require_before_submit),
 		"require_scan": bool(rule.require_scan),
+		"next_version": (rec.get("version") or 0) + 1,
 		"attachments": _attachments(doctype, name),
 		"is_verifier": _can_verify(),
 		"can_verify": _can_verify() and (bool(rule.allow_creator_to_verify) or owner != frappe.session.user),
@@ -107,12 +119,13 @@ def _verify_one(doctype, name, outcome, remarks=None, archive_reference=None, sc
 	record = ov_name(doctype, name)
 	existing = frappe.db.get_value(OV, record, "name", for_update=True)  # serialises two verifiers
 	doc = frappe.get_doc(OV, record) if existing else frappe.new_doc(OV)
-	scan_info = _claim_scans(scans, record)
+	version = (doc.version or 0) + 1
+	scan_info = _claim_scans(scans, record, name, version)
 	checked = [{"file": f.file_name, "url": f.file_url, "sha256": _hash(f.name)} for f in files]
 	doc.update({"reference_doctype": doctype, "reference_name": name, "status": outcome,
 		"verified_by": frappe.session.user, "verified_on": now_datetime(), "remarks": remarks,
 		"archive_reference": archive_reference, "stale_reason": None, "attachment_snapshot": frappe.as_json(checked)})
-	doc.version = (doc.version or 0) + 1
+	doc.version = version
 	doc.append("history", {"version": doc.version, "status": outcome, "verified_by": frappe.session.user,
 		"verified_on": doc.verified_on, "remarks": remarks, "archive_reference": archive_reference,
 		"files_checked": "\n".join(f"{c['file']} ({(c['sha256'] or 'n/a')[:10]})" for c in checked),

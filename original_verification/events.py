@@ -1,4 +1,5 @@
 import hashlib
+import os
 
 import frappe
 from frappe import _
@@ -70,12 +71,16 @@ def file_removed(doc, method=None):
 	if not frappe.db.exists(OV, name):
 		return
 	archived = []
+	cur = frappe.db.get_value(OV, name, ["status", "version"], as_dict=True)
+	version = (cur.version or 0) + (1 if cur.status == "Verified" else 0)
+	stem, ext = os.path.splitext(doc.file_name or "file")
+	archive_name = f"{stem}_v{version}_removed{ext}"
 	try:
 		data = doc.get_content()
-		copy = frappe.get_doc({"doctype": "File", "file_name": doc.file_name, "is_private": 1,
+		copy = frappe.get_doc({"doctype": "File", "file_name": archive_name, "is_private": 1,
 			"content": data.encode() if isinstance(data, str) else data,
 			"attached_to_doctype": OV, "attached_to_name": name}).insert(ignore_permissions=True)
-		archived = [{"name": doc.file_name, "url": copy.file_url}]
+		archived = [{"name": archive_name, "original_name": doc.file_name, "url": copy.file_url, "version": version}]
 	except Exception:
 		frappe.log_error(title="Original Verification: could not archive removed file")
 	_record_change(dt, dn, _("an attachment was removed ({0})").format(doc.file_name), archived)

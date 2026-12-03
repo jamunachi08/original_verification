@@ -5,7 +5,7 @@ app_description = "Verify document attachments against the physical originals, f
 app_email = "dev@alphax.example"
 app_license = "MIT"
 
-app_include_js = "/assets/original_verification/js/original_verification.js"
+app_include_js = "original_verification.bundle.js"  # hashed bundle: browsers cannot keep a stale copy
 boot_session = "original_verification.setup.boot_session"
 after_install = "original_verification.setup.ensure_role"
 after_migrate = "original_verification.setup.ensure_role"
