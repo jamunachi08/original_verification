@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from original_verification.events import OV, ov_name, rule_for
+from original_verification import preview
 from original_verification.setup import ROLE
 
 OUTCOMES = ("Verified", "Mismatch", "Original Not Received")
@@ -85,8 +86,16 @@ def get_status(doctype, name):
 		["status", "verified_by", "verified_on", "remarks", "archive_reference", "stale_reason", "version"], as_dict=True,
 	) or {"status": "Pending"}
 	owner = frappe.db.get_value(doctype, name, "owner")
+	scans = []
+	if _can_verify() and rec.get("version"):
+		for h in frappe.get_all("Original Verification History", filters={"parent": ov_name(doctype, name), "parenttype": OV},
+				fields=["scan_files"], order_by="verified_on desc, creation desc"):
+			scans = _loads(h.scan_files)
+			if scans:
+				break
 	return {
 		"enabled": True,
+		"scans": scans,
 		"required": bool(rule.require_before_submit),
 		"require_scan": bool(rule.require_scan),
 		"next_version": (rec.get("version") or 0) + 1,
@@ -196,7 +205,7 @@ def get_compare_sources(doctype, name):
 	def add(group, label, url):
 		if url and url not in seen:
 			seen.add(url)
-			out.append({"group": group, "label": label, "url": url, "is_image": _is_image(url)})
+			out.append({"group": group, "label": label, "url": url, "is_image": _is_image(url), "kind": preview.kind_of(label or url)})
 
 	for f in _attachments(doctype, name):
 		add(_("Attached now"), f.file_name, f.file_url)
@@ -209,3 +218,28 @@ def get_compare_sources(doctype, name):
 			for a in _loads(h.archived_files):
 				add(_("Previously attached, since removed (v{0})").format(h.version), a["name"], a["url"])
 	return out
+
+
+MAX_PREVIEW_BYTES = 15 * 1024 * 1024
+
+
+@frappe.whitelist()
+def get_file_preview(file_url):
+	"""HTML preview of an Excel / Word / CSV file for the comparison screen."""
+	if not _can_verify():
+		frappe.throw(_("Only an Original Verifier can preview files here."), frappe.PermissionError)
+	name = frappe.db.get_value("File", {"file_url": file_url}, "name", order_by="creation desc")
+	if not name:
+		frappe.throw(_("File not found."), frappe.DoesNotExistError)
+	f = frappe.get_doc("File", name)
+	if f.owner != frappe.session.user and not frappe.has_permission("File", "read", doc=f):
+		frappe.throw(_("Not permitted."), frappe.PermissionError)
+	data = f.get_content()
+	data = data.encode() if isinstance(data, str) else data
+	if len(data) > MAX_PREVIEW_BYTES:
+		return {"html": "<p>" + _("File is too large to preview. Download it instead.") + "</p>"}
+	try:
+		return {"html": preview.render(f.file_name, data)}
+	except Exception:
+		frappe.log_error(title="Original Verification: preview failed")
+		return {"html": "<p>" + _("This file could not be previewed. Download it to view it.") + "</p>"}

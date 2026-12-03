@@ -74,3 +74,10 @@ class TestOriginalVerification(FrappeTestCase):
 		groups = [x["group"] for x in api.get_compare_sources("ToDo", self.todo.name)]
 		self.assertTrue(any("Previously attached" in g for g in groups))
 		self.assertEqual(api.get_status("ToDo", self.todo.name)["status"], "Pending")
+
+	def test_excel_scan_is_previewable(self):
+		from openpyxl import Workbook
+		import io
+		wb = Workbook(); wb.active.append(["Item", "Total"]); wb.active.append(["Pipe", 35]); buf = io.BytesIO(); wb.save(buf)
+		f = frappe.get_doc({"doctype": "File", "file_name": "scan.xlsx", "content": buf.getvalue(), "is_private": 1}).insert()
+		self.assertIn("Pipe", api.get_file_preview(f.file_url)["html"])

@@ -4,6 +4,14 @@
 	const doctypes = frappe.boot.original_verification_rules || [];
 	const esc = frappe.utils.escape_html;
 	const API = "original_verification.api.";
+	const IMG_EXT = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"], OFFICE_EXT = [".xlsx", ".xlsm", ".xls", ".csv", ".docx"];
+	const ext_of = (n) => { const m = (n || "").toLowerCase().split("?")[0].match(/\.[a-z0-9]+$/); return m ? m[0] : ""; };
+	const kind_of = (n) => { const e = ext_of(n); return IMG_EXT.includes(e) ? "image" : e === ".pdf" ? "pdf" : OFFICE_EXT.includes(e) ? "office" : "other"; };
+	const ACCEPT = "image/*,application/pdf,.xlsx,.xlsm,.xls,.csv,.docx,.doc";
+	if (!document.getElementById("ov-css")) {
+		$(`<style id="ov-css">.ov-office{overflow:auto;max-height:70vh;border:1px solid var(--border-color);padding:8px;background:var(--card-bg)}
+		.ov-office table{border-collapse:collapse}.ov-office td{border:1px solid var(--border-color);padding:2px 6px;font-size:12px;vertical-align:top}</style>`).appendTo("head");
+	}
 	const OUTCOMES = () => [
 		{ label: __("Verified: matches the original"), value: "Verified" },
 		{ label: __("Mismatch: differs from the original"), value: "Mismatch" },
@@ -22,6 +30,7 @@
 						frm.set_intro(__("The attachments must be verified against the original before this can be submitted."), "orange");
 					}
 					if (s.stale_reason && s.status === "Pending") frm.set_intro(__("Verification reset: {0}", [esc(s.stale_reason)]), "orange");
+					if (s.scans && s.scans.length) frm.dashboard.add_indicator(__("Scans of original: {0}", [s.scans.length]), "blue");
 					const group = __("Original");
 					if (s.can_verify) frm.add_custom_button(__("Verify Original"), () => verify_dialog(frm, s), group);
 					if (s.is_verifier) frm.add_custom_button(__("Compare Files"), () => compare_dialog(frm), group);
@@ -49,7 +58,8 @@
 		const files = s.attachments.length
 			? s.attachments.map((f) => `<div style="margin:4px 0">📎 <a href="${esc(f.file_url)}" target="_blank">${esc(f.file_name)}</a></div>`).join("")
 			: `<div class="text-danger">${__("Nothing is attached.")}</div>`;
-		let picked = []; // File objects chosen by the verifier
+		let picked = []; // { file, url }  url is set once uploaded (so Compare first and Save never upload twice)
+		async function ensure_uploaded() { for (const p of picked) if (!p.url) p.url = await upload(p.file); }
 		const d = new frappe.ui.Dialog({
 			title: __("Verify against the original: version {0}", [v]),
 			fields: [
@@ -57,11 +67,11 @@
 				{ fieldtype: "HTML", fieldname: "scan", options: `
 					<div style="margin-top:14px;padding:12px;border:1px dashed var(--border-color);border-radius:8px">
 						<div><b>${__("Scan of the original")}</b> <span class="text-muted">${s.require_scan ? __("(required)") : __("(optional)")}</span></div>
-						<div class="text-muted small" style="margin:2px 0 8px">${__("Saved as")} <code>${esc(stem)}_v${v}_original_1.pdf</code> ${__("(version number is added to the file name)")}</div>
+						<div class="text-muted small" style="margin:2px 0 8px">${__("Images, PDF, Excel (.xlsx .xls .csv) and Word (.docx) are accepted. Saved as")} <code>${esc(stem)}_v${v}_original_1.&lt;ext&gt;</code></div>
 						<button type="button" class="btn btn-default btn-sm" id="ov-cam">📷 ${__("Scan / take photo")}</button>
 						<button type="button" class="btn btn-default btn-sm" id="ov-up">⬆ ${__("Upload scan file")}</button>
 						<input type="file" id="ov-in-cam" accept="image/*" capture="environment" class="hidden">
-						<input type="file" id="ov-in-up" accept="image/*,application/pdf" multiple class="hidden">
+						<input type="file" id="ov-in-up" accept="${ACCEPT}" multiple class="hidden">
 						<div id="ov-list" style="margin-top:8px"></div>
 					</div>` },
 				{ fieldtype: "Select", fieldname: "outcome", label: __("Result"), reqd: 1, default: "Verified", options: OUTCOMES() },
@@ -70,14 +80,21 @@
 			],
 			primary_action_label: __("Save"),
 			secondary_action_label: __("Compare first"),
-			secondary_action() { compare_dialog(frm); },
+			async secondary_action() {
+				d.disable_primary_action();
+				try {
+					await ensure_uploaded();
+					// the scans you just chose take part in the comparison even though they are not saved yet
+					compare_dialog(frm, picked.map((p) => ({ group: __("Scan to be saved (v{0})", [v]), label: p.file.name, url: p.url, kind: kind_of(p.file.name), pending: true })));
+				} catch (e) { /* server message shown */ }
+				d.enable_primary_action();
+			},
 			async primary_action(val) {
 				d.disable_primary_action();
 				try {
-					const scans = [];
-					for (const f of picked) scans.push(await upload(f));
+					await ensure_uploaded();
 					await frappe.xcall(API + "verify", { doctype: frm.doctype, name: frm.doc.name, outcome: val.outcome, remarks: val.remarks,
-						archive_reference: val.archive_reference, scans: JSON.stringify(scans) });
+						archive_reference: val.archive_reference, scans: JSON.stringify(picked.map((p) => p.url)) });
 					d.hide();
 					frappe.show_alert({ message: __("Saved as version {0}", [v]), indicator: "green" });
 					frm.reload_doc();
@@ -87,36 +104,41 @@
 			},
 		});
 		const $w = d.$wrapper;
+		const ICON = { image: "🖼", pdf: "📄", office: "📊", other: "📎" };
 		function draw() {
-			const html = picked.map((f, i) => {
-				const thumb = f.type.startsWith("image/") ? `<img src="${URL.createObjectURL(f)}" style="height:44px;border:1px solid var(--border-color);margin-inline-end:8px;vertical-align:middle">` : "📄 ";
-				const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
-				return `<div style="margin:4px 0">${thumb}<span dir="auto">${esc(f.name)}</span> → <code>${esc(stem)}_v${v}_original_${i + 1}${esc(ext)}</code>
+			$w.find("#ov-list").html(picked.map((p, i) => {
+				const f = p.file, k = kind_of(f.name);
+				const thumb = k === "image" ? `<img src="${URL.createObjectURL(f)}" style="height:44px;border:1px solid var(--border-color);margin-inline-end:8px;vertical-align:middle">` : ICON[k] + " ";
+				return `<div style="margin:4px 0">${thumb}<span dir="auto">${esc(f.name)}</span> → <code>${esc(stem)}_v${v}_original_${i + 1}${esc(ext_of(f.name))}</code>
 					<a href="#" data-rm="${i}" style="margin-inline-start:8px">✕</a></div>`;
-			}).join("");
-			$w.find("#ov-list").html(html);
+			}).join(""));
 			$w.find("[data-rm]").off("click").on("click", function (e) { e.preventDefault(); picked.splice($(this).data("rm"), 1); draw(); });
 		}
 		$w.on("click", "#ov-cam", () => $w.find("#ov-in-cam").click());
 		$w.on("click", "#ov-up", () => $w.find("#ov-in-up").click());
-		$w.on("change", "#ov-in-cam, #ov-in-up", function () { picked = picked.concat(Array.from(this.files || [])); this.value = ""; draw(); });
+		$w.on("change", "#ov-in-cam, #ov-in-up", function () {
+			picked = picked.concat(Array.from(this.files || []).map((file) => ({ file, url: null })));
+			this.value = ""; draw();
+		});
 		d.show();
 	}
 
 	// ------------------------------------------------------------------ compare
-	function compare_dialog(frm) {
-		frappe.xcall(API + "get_compare_sources", { doctype: frm.doctype, name: frm.doc.name }).then((src) => {
+	function compare_dialog(frm, extra = []) {
+		frappe.xcall(API + "get_compare_sources", { doctype: frm.doctype, name: frm.doc.name }).then((saved) => {
+			const src = saved.map((x) => ({ ...x, kind: x.kind || kind_of(x.label) })).concat(extra);
 			if (!src.length) return frappe.msgprint(__("There are no files to compare yet."));
 			const opts = src.map((x) => ({ label: `${x.group}: ${x.label}`, value: x.url }));
 			const by_url = Object.fromEntries(src.map((x) => [x.url, x]));
-			const current = src.filter((x) => x.group === __("Attached now"));
-			const others = src.filter((x) => x.group !== __("Attached now"));
+			const attached_now = __("Attached now");
+			const current = src.filter((x) => x.group === attached_now);
+			const others = src.filter((x) => x.group !== attached_now);
 			const d = new frappe.ui.Dialog({
 				title: __("Compare files"), size: "extra-large",
 				fields: [
 					{ fieldtype: "Select", fieldname: "left", label: __("Left"), options: opts, default: (current[0] || src[0]).url, change: () => render() },
 					{ fieldtype: "Column Break" },
-					{ fieldtype: "Select", fieldname: "right", label: __("Right"), options: opts, default: (others[0] || current[1] || src[0]).url, change: () => render() },
+					{ fieldtype: "Select", fieldname: "right", label: __("Right"), options: opts, default: (extra[0] || others[0] || current[1] || src[0]).url, change: () => render() },
 					{ fieldtype: "Section Break" },
 					{ fieldtype: "Select", fieldname: "mode", label: __("View"), default: "side",
 					  options: [{ label: __("Side by side"), value: "side" }, { label: __("Overlay (slider)"), value: "overlay" }, { label: __("Difference (images)"), value: "diff" }],
@@ -124,22 +146,22 @@
 					{ fieldtype: "HTML", fieldname: "view" },
 				],
 			});
-			const pane = (x, style = "") => !x ? "" : x.is_image
-				? `<img src="${esc(x.url)}" style="${style}">`
-				: `<iframe src="${esc(x.url)}" style="width:100%;height:70vh;border:1px solid var(--border-color)"></iframe>`;
+			const pane = (x, style = "") => !x ? "" :
+				x.kind === "image" ? `<img src="${esc(x.url)}" style="${style}">` :
+				x.kind === "pdf" ? `<iframe src="${esc(x.url)}" style="width:100%;height:70vh;border:1px solid var(--border-color)"></iframe>` :
+				x.kind === "office" ? `<div class="ov-office" data-url="${esc(x.url)}">${__("Loading preview…")}</div>` :
+				`<a href="${esc(x.url)}" target="_blank">${__("Open {0}", [esc(x.label)])}</a>`;
 			function render() {
 				const L = by_url[d.get_value("left")], R = by_url[d.get_value("right")], mode = d.get_value("mode");
 				const w = d.fields_dict.view.$wrapper;
-				const both_img = L && R && L.is_image && R.is_image;
+				const both_img = L && R && L.kind === "image" && R.kind === "image";
 				let html = "";
-				if (mode !== "side" && !both_img) {
-					html += `<div class="text-muted small">${__("Overlay and difference need two images; showing side by side.")}</div>`;
-				}
+				if (mode !== "side" && !both_img) html += `<div class="text-muted small">${__("Overlay and difference need two images; showing side by side.")}</div>`;
 				if (mode === "side" || !both_img) {
-					html += `<div class="ov-zoom" style="margin:6px 0">${__("Zoom")} <input type="range" min="50" max="300" value="100" id="ov-z"></div>
+					html += `<div style="margin:6px 0">${__("Zoom (images)")} <input type="range" min="50" max="300" value="100" id="ov-z"></div>
 						<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(L, "width:100%")}<div class="text-muted small">${esc(L.label)}</div></div>
-						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(R, "width:100%")}<div class="text-muted small">${esc(R.label)}</div></div></div>`;
+						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(L, "width:100%")}<div class="text-muted small">${esc(L.group)}: ${esc(L.label)}</div></div>
+						<div style="overflow:auto;max-height:70vh" class="ov-p">${pane(R, "width:100%")}<div class="text-muted small">${esc(R.group)}: ${esc(R.label)}</div></div></div>`;
 				} else if (mode === "overlay") {
 					html += `<div style="margin:6px 0">${__("Left")} <input type="range" min="0" max="100" value="50" id="ov-o" style="width:60%"> ${__("Right")}</div>
 						<div style="position:relative;max-height:75vh;overflow:auto"><img src="${esc(L.url)}" style="width:100%;display:block">
@@ -152,6 +174,11 @@
 				w.html(html);
 				w.find("#ov-z").on("input", function () { w.find(".ov-p img").css("width", this.value + "%"); });
 				w.find("#ov-o").on("input", function () { w.find("#ov-top").css("opacity", this.value / 100); });
+				w.find(".ov-office").each(function () {
+					const $e = $(this);
+					frappe.xcall(API + "get_file_preview", { file_url: $e.attr("data-url") })
+						.then((r) => $e.html(r.html)).catch(() => $e.text(__("Preview not available")));
+				});
 			}
 			d.show();
 			render();

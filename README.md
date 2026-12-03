@@ -21,6 +21,10 @@ Each DocType row in the settings has **Verifier must scan the original**.
 * **Off:** manual verification only. The verifier just compares by eye and clicks Verify (a scan can still be added). If you prefer to run the approval purely through a Frappe **Workflow**, leave *Block submit* off and use this as a workflow transition condition:
   `frappe.db.get_value("Original Verification", {"reference_doctype": doc.doctype, "reference_name": doc.name}, "status") == "Verified"`
 
+## Which files can be scanned, attached and compared
+Images (JPG, PNG…), **PDF**, **Excel** (.xlsx, .xlsm, .xls, .csv) and **Word** (.docx). Images and PDFs are shown as they are; Excel and Word are shown as a read-only text/table preview (values and text only, up to 500 rows × 40 columns per sheet; images and formatting are not reproduced). Old `.doc` files cannot be previewed: save them as .docx or PDF. Overlay/difference views work for two images.
+Files you have just chosen in the Verify dialog are included in **Compare first** (as *Scan to be saved*), so you can check the scan against the attachment before saving.
+
 ## Compare previous attachment with the scan or current attachment
 **Original → Compare Files** lets you put any two files of the document on the left and right: what is attached now, the scan of the original, and files that were attached earlier. If an attachment is removed or replaced, a private copy is kept on the verification record so it stays available here. Views: side by side (with zoom), overlay with a slider, and a difference view that highlights changes between two images.
 
